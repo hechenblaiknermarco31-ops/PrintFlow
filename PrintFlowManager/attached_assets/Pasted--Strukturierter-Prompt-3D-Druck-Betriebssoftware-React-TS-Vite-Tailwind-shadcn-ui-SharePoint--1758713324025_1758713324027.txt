@@ -1,0 +1,248 @@
+# Strukturierter Prompt – 3D‑Druck Betriebssoftware (React/TS/Vite, Tailwind, shadcn/ui, SharePoint/OneDrive File Picker)
+
+> **Rolle/Instruktion an das KI‑Tool**: Handle als Senior‑Full‑Stack‑Entwickler\:in. Erzeuge eine **lauffähige React + TypeScript + Vite** App mit **Tailwind** und **shadcn/ui**, die die untenstehenden Anforderungen exakt umsetzt. Implementiere nur Frontend (Persistenz zunächst **localStorage**). **Weg A – SharePoint/OneDrive File Picker v8**: Dateien werden **nicht hochgeladen**, sondern als **Referenzen** gespeichert. Schreibe sauberen, modularen Code.
+
+---
+
+## 1) Ziele & Kontext
+
+Ein kleines ERP/MES für ein 3D‑Druck‑Unternehmen mit:
+
+* Benutzer & Rollen (Rechte),
+* Materialverwaltung (PA12),
+* Drucker/Stromkosten,
+* **Bauteile** inkl. **SharePoint/OneDrive File Picker** (Fusion & STL nur referenzieren), **3D‑Viewer**,
+* **Aufträge** (inkl. Platzhalter-Bauteil, Lagerplatz B001–B050),
+* Dashboard (Status/Übersichten),
+* Kosten-Erfassung (Strom/Maschine/Mitarbeiter),
+* Abschluss‑E‑Mail,
+* Backup (Export/Import JSON),
+* Logo‑Upload.
+
+App muss auch **lokal** unter `http://localhost:5173` laufen.
+
+---
+
+## 2) Tech‑Stack & Bibliotheken
+
+* **React 18+, TypeScript, Vite**
+* **Tailwind CSS**, **shadcn/ui** (Button, Card, Input, Label, Tabs, Select, Badge, Tooltip, Toaster/sonner)
+* **MSAL** (`@azure/msal-browser`, `@azure/msal-react`) für Microsoft Login
+* **OneDrive/SharePoint File Picker v8** (Web)
+* **3D‑Viewer**: React‑Three‑Fiber + Drei (**STLLoader**) *oder* fallback: einfacher STL‑Viewer mit three.js
+
+Env/Config:
+
+* `.env` (Vite): `VITE_AAD_CLIENT_ID`
+* Einstellungsmaske in der App: **Azure AD Client ID**, optional **Standard‑Site/Drive** für Picker (alles zusätzlich im localStorage speichern)
+
+---
+
+## 3) Datenmodell (lokal gespeichert)
+
+**User** `{ id, name, email, role: "Admin"|"Planung"|"Produktion"|"Extern" }`
+
+**Material** `{ pa12: { totalKg:number, packagePriceEUR:number } }`
+
+**Printer** `{ id, name, costPerMinEUR:number, status:"verfügbar"|"druckt"|"vorbereiten"|"wartung" }`
+
+**Part (Bauteil)** `{
+  id, number:"P-0001", name, weightGrams:number,
+  fusion: { driveItemId, name, size, mimeType, lastModifiedDateTime, webUrl },
+  stl:    { driveItemId, name, size, mimeType, lastModifiedDateTime, webUrl }
+}`
+
+**Order (Auftrag)** `{
+  id, number:"ORD-0001", createdAt, partId|null, // null = Platzhalter
+  customer, department, phone, email, designation,
+  quantity:number, dueDate, assigneeIds:string[],
+  status:"Freigabe zur Fertigung"|"In Konstruktion"|"In Fertigung"|"Prototyp im Test"|"Bereit zur Übergabe"|"Abgeschlossen",
+  printerId|null, printMinutes:number,
+  storageSlot:"B001"…"B050"|null,
+  labor:{ konstruktionMin?:number, vorarbeitMin?:number, nacharbeitMin?:number }
+}`
+
+**Costs (globale Basiskosten)** `{ electricityEURperKWh?:number, machineEURperHour?:number, laborEURperHour?:number }`
+
+Abgeleitete Werte:
+
+* **Gesamtgramm** = `pa12.totalKg * 1000`
+* **€/g** = `pa12.packagePriceEUR / Gesamtgramm`
+* **Reservierte Gramm** = Summe über **offene** Aufträge: `part.weightGrams * order.quantity`
+* **Verfügbar (g)** = `Gesamtgramm − Reservierte`
+
+---
+
+## 4) Rollen & Berechtigungen
+
+* **Admin**: alles
+* **Planung**: Teile, Aufträge, Einstellungen (Material/Printer/SharePoint)
+* **Produktion**: Aufträge/Teile lesen & Status/Lagerplatz/Zeiten pflegen
+* **Extern**: read‑only (falls nötig)
+
+---
+
+## 5) SharePoint/OneDrive Integration (Weg A – Picker)
+
+* Auth über **MSAL** (Popup‑Login). **Scopes**: `openid`, `profile`, `offline_access`, `SharePoint.MyFiles.Read`
+* Je Feld „Fusion“/„STL“: **Button „Aus SharePoint wählen“** → File Picker öffnen → Rückgabe: `driveItem`
+* Speichere je Datei **nur Metadaten**: `id, name, size, mimeType, lastModifiedDateTime, webUrl`
+* Zeige im Formular nach Auswahl **Name + Link (webUrl)**
+
+---
+
+## 6) Funktionen & UI‑Flows
+
+### 6.1 Dashboard
+
+* **Summary‑Karten**: PA12‑Bestand (g verfügbar / reserviert / Gesamt), Materialwert (€), offene Aufträge, freie Lagerplätze
+* **Auftragsliste (Top X, sortiert)** mit Suchleiste (Suche nach **Auftragsnummer**, Kunde, E‑Mail)
+* **Druckerstatus‑Board**: alle Drucker mit Status‑Badge (Farben siehe Abschnitt 7)
+* **Materialstatus**: PA12 Anzeige (Balken/Progress)
+
+### 6.2 Bauteile (Parts)
+
+* Tabelle mit **Suche** (nach **Bauteilnummer**, Name)
+* Formular „Bauteil erstellen“:
+
+  * Pflicht: Name, Gewicht (g)
+  * Pflicht: `Fusion` **oder** `STL` muss ausgewählt sein (mindestens **eine** Datei), *besser: idealerweise beide* – Validierung so formulieren
+  * Buttons: **„Aus SharePoint wählen“** (2×)
+  * **Automatische Bauteilnummer** (P‑0001…)
+  * 3D‑Viewer: Wenn **STL‑Referenz** vorhanden → zeige **Inline‑Vorschau** (three.js/r3f)
+
+### 6.3 Aufträge (Orders)
+
+* **Anlegen**: Erstes Feld „Bauteil“ mit Modus: **Bestehend | Neu | Platzhalter**
+
+  * **Bestehend**: Part‑Select
+  * **Neu**: öffnet Inline‑Formular (wie in Bauteile) → nach Speichern wird Part erstellt & verknüpft
+  * **Platzhalter**: `partId=null` zulässig; Auftrag kann gespeichert werden; später Part zuordnen
+* Pflichtfelder Auftrag: Kunde, Bezeichnung, Stückzahl, E‑Mail, Lieferdatum, Status (Default: „Freigabe zur Fertigung“)
+* **Assignees**: Mehrfachauswahl aus Benutzern
+* **Drucker** und **Druckzeit (min)** erfassbar
+* **Kostenanzeige pro Auftrag**: **Materialkosten** = `weightGrams × quantity × €/g`; **Energiekosten** = `printer.costPerMinEUR × printMinutes`; Summenanzeige
+* **Automatische Auftragsnummer** (ORD‑0001…)
+* **Lagerplatz**: Bei **bestehendem Part** → automatisch **nächster freier** `B001…B050` zuweisen; Button für Neuvergabe
+* **3D‑Viewer**: Wenn `part.stl` vorhanden, zeige Viewer z. B. in Drawer/Modal
+* **Abschließen**: Status → „Abgeschlossen“ **und** öffnet `mailto:` mit vorbereiteter E‑Mail
+* **Liste**: Tabelle mit **Suche** (nach **Auftragsnummer**, Kunde, E‑Mail), Status‑Dropdown inline, Assignees, Lagerplatz‑Badge, Kosten, Fälligkeitsdatum, Aktionen
+
+### 6.4 Kosten (eigener Tab)
+
+* **Strom**: Eingabe globaler Rahmenwerte (z. B. €/kWh) + pro Drucker **€/Minute** (gibt es auch unter Drucker)
+* **Maschine**: Maschinenstundensatz €/h
+* **Mitarbeiter**: €/h **und** Zeitbuchungen pro Auftrag: `konstruktionMin`, `vorarbeitMin` (Drucker vorbereiten), `nacharbeitMin` (Sandstrahlen/Support entfernen)
+* Optional: Anzeige der **Gesamtkosten** pro Auftrag inkl. Arbeitszeiten (Summe Material + Energie + Maschine + Personal)
+
+### 6.5 Benutzer
+
+* Anlegen/Bearbeiten/Löschen, Rollen setzen
+* Header: **Aktiver Benutzer** wählen (steuert Berechtigungen der UI)
+
+### 6.6 Einstellungen
+
+* **Material (PA12)**: Gesamtmenge (kg), Gesamtpreis (€)
+* **Drucker**: Liste, Name, **€/Minute**, **Status** setzbar
+* **SharePoint/Graph**: `Azure AD Client ID`, optional Default‑Site/Drive für Picker
+* **Logo‑Upload**
+
+### 6.7 Backup
+
+* **Export/Import JSON** des kompletten localStorage‑Datenbestands
+
+---
+
+## 7) Status & Farbkonzept
+
+* **Auftragsstatus** (Badges):
+
+  * Freigabe zur Fertigung – neutral/indigo
+  * In Konstruktion – blue
+  * In Fertigung – amber
+  * Prototyp im Test – purple
+  * Bereit zur Übergabe – emerald
+  * Abgeschlossen – slate/gray (oder green‑solid)
+* **Druckerstatus**:
+
+  * **verfügbar** – green
+  * **druckt** – orange
+  * **vorbereiten** – yellow
+  * **wartung** – red
+* Einheitliche Badge‑Farben via Tailwind/shadcn Variants; dezente Hintergrundtöne für Tabellenzeilen nach Status möglich
+
+---
+
+## 8) Nummernkreise & Lagerlogik
+
+* **Nächste freie Bauteilnummer**: `P-` + 4‑stellige Zahl (z. B. `P-0001`)
+* **Nächste freie Auftragsnummer**: `ORD-` + 4‑stellige Zahl
+* **Lagerplätze**: feste Menge `B001 … B050`; weise bei Auftrag **mit Part** automatisch den ersten freien zu (nur solange Auftrag **nicht** abgeschlossen ist)
+
+---
+
+## 9) Auth & Picker‑Flow
+
+1. Beim ersten Klick auf „Aus SharePoint wählen“: Wenn nicht eingeloggt → **MSAL Popup Login** mit konfigurierten Scopes
+2. **Picker v8** öffnen; Dateiauswahl erlauben (Fusion, STL)
+3. Nach Erfolg: **driveItem** zurückgeben, Metadaten extrahieren, im Part speichern, in UI als Link zeigen
+4. Fehlerfälle abfangen (fehlende Rechte, Abbruch) → Toaster‑Meldungen
+
+---
+
+## 10) UX‑Details
+
+* Tabs: **Dashboard**, **Aufträge**, **Bauteile**, **Benutzer**, **Kosten**, **Einstellungen**, **Backup**
+* **Suchleisten** in Aufträgen & Bauteilen (nummern‑ und textbasiert)
+* **Toasts (sonner)** für Aktionen/Fehler
+* **Responsive** Layout, klare visuelle Hierarchie, angenehme Abstände, runde Ecken
+
+---
+
+## 11) Projektstruktur & Konfiguration
+
+* `src/auth/msal.ts` – MSAL‑Konfiguration & Token‑Helper
+* `src/lib/picker.ts` – Loader/Wrapper für Picker v8 (`pickFile()`)
+* `src/lib/format.ts` – Utilities (Währung, Datum, Nummernkreise)
+* `src/store/db.ts` – State + localStorage‑Persistenz
+* `src/components/` – UI (PartForm, OrdersTable, Dashboard, PrinterBoard, CostTab, etc.)
+* `.env` – `VITE_AAD_CLIENT_ID`
+
+---
+
+## 12) Akzeptanzkriterien
+
+* Projekt startet mit `npm run dev`; keine Backend‑Abhängigkeit notwendig
+* Bauteile: File‑Picker öffnet sich; nach Auswahl erscheinen **Dateiname + Link**; Metadaten werden im Part gespeichert
+* **3D‑Viewer** rendert STL‑Referenz (sofern vorhanden)
+* Auftragsanlage: **Bestehend/Neu/Platzhalter** funktioniert; Lagerplatz wird bei **Bestehend** automatisch vergeben
+* Kostenanzeige je Auftrag ist korrekt (Material + Energie, optional + Maschine + Personal)
+* Dashboard zeigt **Bestände**, **Auftragsliste**, **Druckerstatus**, **Materialstatus**
+* Benutzerrollen beeinflussen die sicht-/bearbeitbaren Aktionen
+* Backup Export/Import funktioniert
+
+---
+
+## 13) Tests (manuell, kurz)
+
+1. MSAL Login → Picker öffnen → Fusion + STL referenzieren → Bauteil speichern → Viewer prüfen
+2. Auftrag mit bestehendem Bauteil anlegen → Lagerplatz automatisch vergeben
+3. Auftrag mit **Platzhalter** anlegen → später Bauteil zuordnen
+4. Kosten prüfen: Material €/g × Gewicht × Stückzahl; Energie €/min × Druckzeit
+5. Druckerstatus im Dashboard farblich prüfen + Filter/Suche
+6. Export JSON → App neu laden → Import JSON → Daten identisch
+
+---
+
+## 14) Nicht‑Ziele / Out‑of‑Scope (für dieses MVP)
+
+* Kein Server/Backend, keine echten E‑Mails (nur `mailto:`)
+* Keine Datei‑Uploads in SharePoint (nur **Verlinkung** via Picker)
+* Keine Mehrsprachigkeit (nur DE), kein SSO‑Multi‑Tenant‑Hardening
+
+---
+
+## 15) Deliverables
+
+* Vollständiges Vite‑Projekt (React+TS) mit Tailwind, shadcn/ui, MSAL, Picker‑Integration, 3D‑Viewer
+* Sauberer, getypter Code; klare Komponentenstruktur; README mit Kurzsetup
